@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Heart of languages</title>
+<meta name="description" content="A black screen where a red heart is traced word by word from I love you written in dozens of languages, then packed full of more words that flicker pink and white. The flicker stops and a small white English I love you appears in the middle at the end. Built for phones. Tap the heart to replay. Similar to a terminal love-heart animation.">
+<style>
+  /* Layout: black ground, one canvas. Words sit in even rows so the heart has a clean edge. An outline sweeps round first, the inside fills, the flicker stops, then a small white English line lands at the heart's centre. */
+  :root {
+    --ground: #000000;
+    --red: #ff2d1e;
+    --flash: #ffd6d6;
+    --white: #ffffff;
+    --muted: #8a4a48;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+    color-scheme: dark;
+  }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--white);
+    font-family: var(--sans);
+    padding-block: 0;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 24px;
+    overflow-x: hidden;
+  }
+  .stage { width: 100%; max-width: 560px; min-width: 0; }
+  canvas { display: block; width: 100%; height: auto; touch-action: manipulation; cursor: pointer; }
+  button.replay {
+    font: inherit; font-size: 0.75rem; letter-spacing: 0.1em; text-transform: uppercase; font-weight: 600;
+    color: var(--muted); background: transparent; border: 1px solid #3a1c1b;
+    border-radius: 999px; padding: 10px 20px; cursor: pointer;
+  }
+  button.replay:focus-visible { outline: 2px solid var(--red); outline-offset: 3px; }
+</style>
+
+</head>
+<body>
+<main class="stage">
+  <canvas id="heart" role="img" aria-label="A red heart made of rows of the words I love you in many languages, with a small white English I love you in the centre"></canvas>
+</main>
+<button class="replay" id="replay" type="button">Replay</button>
+
+<script>
+(function () {
+  var WORDS = [
+    "Te quiero", "Je t'aime", "Ti amo", "Ich liebe dich", "Eu te amo", "愛してる", "사랑해", "我爱你",
+    "أحبك", "मैं तुमसे प्यार करता हूँ", "Я тебя люблю", "Σ'αγαπώ", "Ik hou van je", "Jag älskar dig",
+    "Seni seviyorum", "Rwy'n dy garu", "Tá grá agam duit", "Kocham cię", "Nakupenda", "אני אוהב אותך",
+    "ฉันรักเธอ", "Te amo", "Aloha au iā ʻoe", "Rakastan sinua", "Jeg elsker dig", "Mahal kita",
+    "Anh yêu em", "Szeretlek", "Te iubesc", "Miluji tě", "Ég elska þig", "Ma armastan sind",
+    "Volim te", "Ljubim te", "Я тебе кохаю", "Люблю тебе", "Te dua", "Mīlu tevi", "Aš tave myliu",
+    "Ndakuda", "Ngiyakuthanda", "Waan ku jecelahay", "Ek is lief vir jou", "Mi amas vin", "Te amo mucho",
+    "Querote", "Maite zaitut", "Mina rakastan sinua", "நான் உன்னை காதலிக்கிறேன்",
+    "আমি তোমাকে ভালোবাসি", "میں تم سے پیار کرتا ہوں", "Men seni sevaman", "Мен сені сүйемін",
+    "Би чамд хайртай", "Ես սիրում եմ քեզ", "Მიყვარხარ", "Mahal na mahal kita", "Saya cinta kamu",
+    "Aku tresna marang kowe", "Eu estimo-te", "Je t'adore", "Ti voglio bene", "Ik hou van jou"
+  ];
+  var canvas = document.getElementById("heart");
+  var ctx = canvas.getContext("2d");
+  var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var W = 0, H = 0, u = 0, cx = 0, cy = 0, f = 10;
+  var items = [], centreItem = null, t0 = 0, lastSpawn = 0, endT = 0;
+  var YC = -2.3;
+  var RED = [255, 45, 30], FLASH = [255, 214, 214];
+  var running = false, ready = false, raf = 0;
+
+  function heart(t) {
+    return [16 * Math.pow(Math.sin(t), 3),
+            13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)];
+  }
+  function ease(x) { x = Math.max(0, Math.min(1, x)); return 1 - Math.pow(1 - x, 3); }
+  function mix(a, b, k) {
+    return "rgb(" + [0, 1, 2].map(function (i) { return Math.round(a[i] + (b[i] - a[i]) * k); }).join(",") + ")";
+  }
+  function shuffle(a) {
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1)), x = a[i]; a[i] = a[j]; a[j] = x;
+    }
+    return a;
+  }
+
+  function layout() {
+    var dpr = Math.min(window.devicePixelRatio || 1, 3);
+    W = canvas.parentNode.clientWidth;
+    H = Math.round(W * 0.96);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    u = (W * 0.92) / 32;
+    cx = W / 2; cy = H / 2;
+    f = Math.max(9.5, W * 0.028);
+    var lineH = f * 1.42, boxH = f * 1.12;
+    var fontReg = "600 " + f.toFixed(1) + "px system-ui, 'Segoe UI', 'Noto Sans', sans-serif";
+    ctx.font = fontReg;
+
+    // heart polygon (screen space), slightly inset so words stay inside the edge
+    var poly = [], N = 720;
+    for (var i = 0; i < N; i++) {
+      var p = heart((i / N) * Math.PI * 2);
+      poly.push([cx + 0.985 * p[0] * u, cy - 0.985 * (p[1] - YC) * u]);
+    }
+    function inside(x, y) {
+      var c = false;
+      for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        var xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+        if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) c = !c;
+      }
+      return c;
+    }
+    // centroid of the heart: where the eye reads the middle
+    var A = 0, gx = 0, gy = 0;
+    for (var a = 0, b = poly.length - 1; a < poly.length; b = a++) {
+      var cr = poly[b][0] * poly[a][1] - poly[a][0] * poly[b][1];
+      A += cr;
+      gx += (poly[b][0] + poly[a][0]) * cr;
+      gy += (poly[b][1] + poly[a][1]) * cr;
+    }
+    gx /= (3 * A); gy /= (3 * A);
+
+    // centre line
+    var cm = 1.4;
+    var centreFont = "700 " + (f * cm).toFixed(1) + "px system-ui, 'Segoe UI', 'Noto Sans', sans-serif";
+    ctx.font = centreFont;
+    var cw = ctx.measureText("I love you").width;
+    centreItem = { text: "I love you", x: gx, y: gy, font: centreFont };
+    ctx.font = fontReg;
+    var halo = { x1: gx - cw / 2 - f * 1.3, x2: gx + cw / 2 + f * 1.3, rows: 1 };
+
+    // widths
+    var info = WORDS.map(function (w) { return { text: w, w: ctx.measureText(w).width }; });
+    var bag = [], minGap = f * 0.75;
+    function nextWord() {
+      if (!bag.length) bag = shuffle(info.slice());
+      return bag.pop();
+    }
+
+    items = [];
+    var K = Math.ceil(H / lineH / 2) + 2;
+    for (var k = -K; k <= K; k++) {
+      var y = gy + k * lineH;
+      // free runs along this row
+      var runs = [], start = null;
+      for (var x = cx - 17.5 * u; x <= cx + 17.5 * u; x += 1.5) {
+        var ok = inside(x, y) && inside(x, y - boxH / 2) && inside(x, y + boxH / 2);
+        if (ok && start === null) start = x;
+        if (!ok && start !== null) { runs.push([start, x - 1.5]); start = null; }
+      }
+      if (start !== null) runs.push([start, cx + 17.5 * u]);
+      // clear a pocket around the centre line
+      if (Math.abs(k) <= halo.rows) {
+        var cut = [];
+        runs.forEach(function (r) {
+          if (r[1] <= halo.x1 || r[0] >= halo.x2) { cut.push(r); return; }
+          if (r[0] < halo.x1) cut.push([r[0], halo.x1]);
+          if (r[1] > halo.x2) cut.push([halo.x2, r[1]]);
+        });
+        runs = cut;
+      }
+      runs.forEach(function (r) {
+        var L = r[1] - r[0], row = [], sum = 0, misses = 0;
+        while (misses < 24) {
+          var w = nextWord();
+          var need = sum + w.w + minGap * row.length;
+          if (need <= L) { row.push(w); sum += w.w; misses = 0; } else { misses++; }
+        }
+        if (!row.length) return;
+        var gap = row.length > 1 ? (L - sum) / (row.length - 1) : 0;
+        var x = row.length > 1 ? r[0] : r[0] + (L - sum) / 2;
+        row.forEach(function (w) {
+          items.push({ text: w.text, x: x + w.w / 2, y: y, w: w.w, t: 0, fl: -9, edge: false, p: 0 });
+          x += w.w + gap;
+        });
+      });
+    }
+
+    // which words touch the edge, and the clockwise angle of each from the top
+    var off = f * 1.7;
+    var edge = [];
+    items.forEach(function (it) {
+      var x1 = it.x - it.w / 2, x2 = it.x + it.w / 2;
+      if (!inside(x1 - off, it.y) || !inside(x2 + off, it.y) ||
+          !inside(it.x, it.y - boxH / 2 - off) || !inside(it.x, it.y + boxH / 2 + off)) {
+        it.edge = true;
+        var th = Math.atan2(it.x - gx, -(it.y - gy));
+        if (th < 0) th += Math.PI * 2;
+        it.p = th / (Math.PI * 2);
+        edge.push(it);
+      }
+    });
+
+    // timeline: outline sweeps round, then the inside fills in random order
+    var outlineDur = 4.4, fillOn = 4.0, fillDur = 5.6;
+    var inner = shuffle(items.filter(function (it) { return !it.edge; }));
+    edge.forEach(function (it) { it.t = 0.4 + it.p * outlineDur; });
+    inner.forEach(function (it, i) { it.t = fillOn + Math.pow(i / Math.max(1, inner.length), 0.85) * fillDur; });
+    endT = fillOn + fillDur + 0.5;
+  }
+
+  function draw(now) {
+    var t = reduce ? 99 : (now - t0) / 1000;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    // the pink and white flicker runs only until the final line is about to appear
+    if (!reduce && t > 1.2 && t < endT - 0.2 && t - lastSpawn > 0.07) {
+      lastSpawn = t;
+      for (var s = 0; s < 3; s++) {
+        var it0 = items[Math.floor(Math.random() * items.length)];
+        if (it0.t < t) it0.fl = t;
+      }
+    }
+
+    ctx.font = "600 " + f.toFixed(1) + "px system-ui, 'Segoe UI', 'Noto Sans', sans-serif";
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      var a = ease((t - it.t) / 0.25);
+      if (a <= 0) continue;
+      var k = Math.max(0, 1 - (t - it.fl) / 0.4);
+      var k2 = Math.max(0, 1 - (t - it.t) / 0.4) * 0.85;
+      if (k2 > k) k = k2;
+      ctx.globalAlpha = a;
+      ctx.fillStyle = mix(RED, FLASH, k);
+      ctx.fillText(it.text, it.x, it.y);
+    }
+
+    var ca = ease((t - endT) / 0.9);
+    if (ca > 0) {
+      ctx.globalAlpha = ca;
+      ctx.font = centreItem.font;
+      ctx.shadowColor = "rgba(255,255,255,0.7)";
+      ctx.shadowBlur = 8;
+      ctx.fillStyle = "#fff";
+      ctx.fillText(centreItem.text, centreItem.x, centreItem.y);
+      ctx.shadowBlur = 0;
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // draws until the final line has settled, then stops: nothing moves afterwards
+  function loop(now) {
+    draw(now);
+    if (!reduce && (now - t0) / 1000 < endT + 1.2) raf = requestAnimationFrame(loop);
+    else running = false;
+  }
+  function go() {
+    if (reduce) { draw(performance.now()); return; }
+    if (!running) { running = true; raf = requestAnimationFrame(loop); }
+  }
+  function restart() {
+    layout();
+    t0 = performance.now(); lastSpawn = 0;
+    go();
+  }
+
+  canvas.addEventListener("click", function () { if (ready) restart(); });
+  document.getElementById("replay").addEventListener("click", function () { if (ready) restart(); });
+  var rt;
+  window.addEventListener("resize", function () {
+    clearTimeout(rt);
+    rt = setTimeout(function () {
+      if (!ready) return;
+      var elapsed = performance.now() - t0;
+      layout();
+      t0 = performance.now() - elapsed;
+      go();
+    }, 150);
+  });
+
+  ready = true;
+  restart();
+})();
+</script>
+</body>
+</html>
